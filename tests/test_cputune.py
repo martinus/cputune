@@ -11,6 +11,7 @@ import contextlib
 import importlib.machinery
 import importlib.util
 import json
+import math
 import io
 import os
 import pwd
@@ -292,6 +293,50 @@ class ShowTest(Case):
                 break
         else:
             self.fail("watch did not show the new values")
+
+    def test_watch_smooths_the_bars(self) -> None:
+        # The number shows the new frequency at once. The bar moves toward it over a few seconds.
+        env = {k: v for k, v in os.environ.items() if k not in ("NO_COLOR", "COLUMNS")}
+        env.update(CPUTUNE_ROOT=str(self.root), COLUMNS="100")
+        proc = subprocess.Popen(
+            [sys.executable, str(SCRIPT), "-w", "--color", "never", "--interval", "0.2", "--count", "30"],
+            env=env, stdout=subprocess.PIPE, text=True,
+        )
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.stdout.close)
+        self.addCleanup(proc.kill)
+
+        def frame() -> tuple[int, int]:
+            """The bar length (full cells) and the number of cpu 2 3 in the next update."""
+            lines = iter(proc.stdout.readline, "")
+            row = next(line for line in lines if re.match(r"\s*\d+\s+2\s+3 ", line))
+            self.assertIn("█ now (bar: smoothed over 2 s)", next(line for line in lines if "█ now" in line))
+            next(line for line in lines if "Ctrl+C to stop" in line)
+            return row.count("█"), int(row.split()[-1])
+
+        full, mhz = frame()
+        self.assertEqual(mhz, 3100)
+        self.set_f(2, "scaling_cur_freq", 1234000)
+        self.set_f(3, "scaling_cur_freq", 1234000)
+        for _ in range(8):  # 1.6 s
+            cells, mhz = frame()
+            if mhz == 1234:
+                break
+        else:
+            self.fail("watch did not show the new value")
+        # 0.2 s later, the bar is at about 3100 - 0.1 * (3100 - 1234) MHz: 1234 MHz is 40 % of full.
+        self.assertGreater(cells, full * 0.7)
+        self.assertLess([frame() for _ in range(5)][-1][0], cells - 3)  # 1 s later: about 700 MHz less
+        self.assertNotIn("smoothed", self.ok("--now").stdout)  # show measures once: no average
+
+    def test_smooth_mhz(self) -> None:
+        with mock.patch.dict(os.environ, CPUTUNE_ROOT=str(self.root)):
+            m = load_module()
+        self.assertEqual(m.smooth_mhz(None, 3000, 1.0), 3000)  # the first value
+        self.assertIsNone(m.smooth_mhz(3000, None, 1.0))  # no value: no bar
+        self.assertAlmostEqual(m.smooth_mhz(3000, 1000, m.SMOOTH_SECONDS), 3000 - 2000 * (1 - math.exp(-1)))
+        self.assertAlmostEqual(m.smooth_mhz(3000, 1000, 1000.0), 1000)  # after a suspend
+        self.assertEqual(m.smooth_mhz(3000, 1000, 0.0), 3000)
 
     def test_watch(self) -> None:
         for args in (("-w",), ("show", "--watch"), ("--interval", "0.1", "-w"), ("watch",)):  # watch: hidden

@@ -32,7 +32,7 @@ if TYPE_CHECKING:  # only for type hints: typing makes each start slower
     import threading
     from typing import NoReturn
 
-__version__ = "2.6.0"  # increase it for every change: "cputune update" compares versions
+__version__ = "2.7.0"  # increase it for every change: "cputune update" compares versions
 
 # The latest release, not main: raw.githubusercontent.com caches main for 5 minutes, and a
 # release exists only after the tests passed on main.
@@ -350,7 +350,7 @@ CORE_FREQ_FILES = (("hw_min", "cpuinfo_min_freq"), ("hw_max", "cpuinfo_max_freq"
 class Core:
     """One physical core, with all its SMT siblings. Frequencies are in MHz, 0 = unknown."""
 
-    __slots__ = ("cpus", "rank", "hw_min", "hw_max", "base", "set_min", "set_max", "top_pstate", "now")
+    __slots__ = ("cpus", "rank", "hw_min", "hw_max", "base", "set_min", "set_max", "top_pstate", "now", "smooth")
 
     def __init__(self, cpus: tuple[int, ...], rank: int, hw_min: int = 0, hw_max: int = 0,
                  base: int | None = None, set_min: int = 0, set_max: int = 0, top_pstate: int = 0) -> None:
@@ -358,6 +358,7 @@ class Core:
         self.hw_min, self.hw_max, self.set_min, self.set_max = hw_min, hw_max, set_min, set_max
         self.top_pstate = top_pstate  # acpi-cpufreq, see top_pstate_khz; else 0
         self.now: int | None = None
+        self.smooth: float | None = None  # watch: the bar shows now, smoothed over time (smooth_mhz)
 
     @property
     def has_freq(self) -> bool:
@@ -582,7 +583,7 @@ def measure_under_load(cpus: list[int]) -> dict[int, int]:
 # ------------------------------------------------------------------ render
 
 
-def bar(core: Core, scale: int, width: int, now: int | None) -> str:
+def bar(core: Core, scale: int, width: int, now: float | None) -> str:
     """One row of the frequency chart. scale is the MHz at the right end."""
 
     def cell(mhz: float) -> int:
@@ -748,7 +749,7 @@ def render_table(cores: list[Core], freq: list[Core], measured: bool) -> list[st
         row = paint(f"{core.rank:>4}", *rank_color(core.rank, lo_rank, hi_rank))
         row += "  " + cpus_cell(core.cpus) + " " + star
         row += " " + " ".join(paint(mhz_cell(v), GRAY) for v in (core.hw_min, core.base, core.hw_max)) + "  "
-        row += bar(core, scale, width, core.now if measured else None)
+        row += bar(core, scale, width, (core.smooth or core.now) if measured else None)
         if show_set:
             if core.locked:
                 row += "  " + paint(f"{'◆ ' + str(core.set_max):>10}", BOLD, MAGENTA)
@@ -774,7 +775,8 @@ def render_legend(freq: list[Core], measured: bool) -> list[str]:
     if any(c.locked for c in freq):
         marks.append(("◆", (BOLD, MAGENTA), "locked"))
     if measured:
-        marks.append(("█", (heat(0.5),), "now"))
+        smooth = any(c.smooth for c in freq)
+        marks.append(("█", (heat(0.5),), f"now (bar: smoothed over {SMOOTH_SECONDS:g} s)" if smooth else "now"))
     marks.append(("★", (BOLD, YELLOW), "best core: lock and run use it"))
     items = [(f"{mark} {label}", paint(mark, *style) + paint(f" {label}", GRAY)) for mark, style, label in marks]
     items.append(("(all values in MHz)", paint("(all values in MHz)", GRAY)))
@@ -904,6 +906,18 @@ def wait_for_quit(keys: int | None, deadline: float) -> bool:
     return False
 
 
+# watch: the bars show the frequency averaged over about this time, so that they do not jump
+# around. The numbers show the last value.
+SMOOTH_SECONDS = 2.0
+
+
+def smooth_mhz(old: float | None, new: int | None, seconds: float) -> float | None:
+    """Exponential moving average: old moves toward new, by 63 % in SMOOTH_SECONDS."""
+    if old is None or new is None:
+        return new
+    return old + (new - old) * (1 - math.exp(-seconds / SMOOTH_SECONDS))
+
+
 def cmd_watch(args: argparse.Namespace) -> None:
     """A live view. To keep its own load low, watch wakes up once per interval,
     reads only the files that change, and redraws only the lines that change."""
@@ -918,6 +932,8 @@ def cmd_watch(args: argparse.Namespace) -> None:
     changed: list[int] | None = None
     ranges: list[tuple[Core, str, Path]] = []  # what lock, limit and boost change
     shown: list[str] = []
+    smooth: dict[tuple[int, ...], float | None] = {}  # by core.cpus: a rescan makes new Core objects
+    last = time.monotonic()
     columns = 0
     frames = 0
     allowed = os.sched_getaffinity(0)
@@ -944,9 +960,12 @@ def cmd_watch(args: argparse.Namespace) -> None:
                 for core, attr, path in ranges:
                     if (khz := reader.int(path)) is not None:
                         setattr(core, attr, khz // 1000)
+            now = time.monotonic()  # the real time step, also after a suspend: then the bars jump
+            seconds, last = now - last, now
             for core in cores:
                 if core.has_freq:
                     core.now = max(cpu_khz(cpu, reader.int) or 0 for cpu in core.cpus) // 1000 or None
+                    core.smooth = smooth[core.cpus] = smooth_mhz(smooth.get(core.cpus), core.now, seconds)
 
             if args.json:
                 data = show_json(cores, info, "watch", changed)
