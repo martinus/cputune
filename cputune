@@ -908,7 +908,7 @@ def wait_for_quit(keys: int | None, deadline: float) -> bool:
 
 # watch: the bars show the frequency averaged over about this time, so that they do not jump
 # around. The numbers show the last value.
-SMOOTH_SECONDS = 2.0
+SMOOTH_SECONDS = 5.0
 
 
 def smooth_mhz(old: float | None, new: int | None, seconds: float) -> float | None:

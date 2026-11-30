@@ -310,7 +310,7 @@ class ShowTest(Case):
             """The bar length (full cells) and the number of cpu 2 3 in the next update."""
             lines = iter(proc.stdout.readline, "")
             row = next(line for line in lines if re.match(r"\s*\d+\s+2\s+3 ", line))
-            self.assertIn("█ now (bar: smoothed over 2 s)", next(line for line in lines if "█ now" in line))
+            self.assertIn("█ now (bar: smoothed over 5 s)", next(line for line in lines if "█ now" in line))
             next(line for line in lines if "Ctrl+C to stop" in line)
             return row.count("█"), int(row.split()[-1])
 
@@ -324,9 +324,9 @@ class ShowTest(Case):
                 break
         else:
             self.fail("watch did not show the new value")
-        # 0.2 s later, the bar is at about 3100 - 0.1 * (3100 - 1234) MHz: 1234 MHz is 40 % of full.
+        # 0.2 s later, the bar is at about 3100 - 0.04 * (3100 - 1234) MHz: 1234 MHz is 40 % of full.
         self.assertGreater(cells, full * 0.7)
-        self.assertLess([frame() for _ in range(5)][-1][0], cells - 3)  # 1 s later: about 700 MHz less
+        self.assertLess([frame() for _ in range(10)][-1][0], cells - 3)  # 2 s later: about 600 MHz less
         self.assertNotIn("smoothed", self.ok("--now").stdout)  # show measures once: no average
 
     def test_smooth_mhz(self) -> None:
